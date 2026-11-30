@@ -139,7 +139,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
   // State Modal chỉnh sửa toàn bộ Tour
   const [editingTour, setEditingTour] = useState<TourItem | null>(null);
   const [selectedPoiIdsForEdit, setSelectedPoiIdsForEdit] = useState<string[]>([]);
-  const [loadingEditTourPois, setLoadingEditTourPois] = useState<boolean>(false);
+  const [loadingEditTour, setLoadingEditTour] = useState<boolean>(false);
 
   // 3. Analytics State
   const [onlineSessions, setOnlineSessions] = useState<number | null>(null);
@@ -149,9 +149,10 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
   const [stats, setStats] = useState<DashboardStats>({ totalStreams: 0, avgDurationMinutes: 0, topPoiName: '—' });
 
   // Tải danh sách POI từ CSDL
-  const fetchPois = async (): Promise<boolean> => {
+  const fetchPois = useCallback(async (languageCode: string): Promise<boolean> => {
+    setPoiListLoading(true);
     try {
-      const data = await poiApi.getPois();
+      const data = await poiApi.getPois(languageCode);
       setPoiList(Array.isArray(data) ? data : []);
       return true;
     } catch (error: unknown) {
@@ -160,7 +161,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
     } finally {
       setPoiListLoading(false);
     }
-  };
+  }, []);
 
   const handleOpenEditModal = (poi: PoiItem) => {
     setSelectedPoi({
@@ -205,7 +206,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
       alert('Cập nhật địa điểm POI thành công!');
       setSelectedPoi(null);
 
-      const reloaded = await fetchPois();
+      const reloaded = await fetchPois(currentLang);
       if (!reloaded) {
         alert('Đã cập nhật POI nhưng không tải lại được danh sách. Vui lòng tải lại trang.');
       }
@@ -224,7 +225,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
 
     const loadData = async () => {
       try {
-        await fetchPois();
+        await fetchPois(currentLang);
       } catch (err) {
         if (isMounted) {
           console.error('Lỗi khi tải danh sách POI:', err);
@@ -237,7 +238,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [currentLang, fetchPois]);
 
   // Tải danh sách Tour từ CSDL Neon
   useEffect(() => {
@@ -447,7 +448,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
       alert('Thêm địa điểm POI thành công vào CSDL!');
 
       setNewPoi({ name: '', image: '', latitude: '', longitude: '', radius: '30', priority: '10', script: '' });
-      fetchPois();
+      fetchPois(currentLang);
     } catch (error: unknown) {
       if (axios.isAxiosError(error)) {
         alert(error.response?.data?.error || 'Lỗi không thể lưu POI vào CSDL');
@@ -525,17 +526,18 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
   };
 
   const handleOpenEditTourModal = async (tour: TourItem) => {
-    setEditingTour(tour);
-    setLoadingEditTourPois(true);
+    setEditingTour(null);
+    setSelectedPoiIdsForEdit([]);
+    setLoadingEditTour(true);
     try {
       const detail = await tourApi.getTourDetail(tour.id);
-      setEditingTour(detail);
       setSelectedPoiIdsForEdit(Array.isArray(detail?.pois) ? detail.pois.map((p) => p.id) : []);
+      setEditingTour(detail);
     } catch (error) {
       console.error('Lỗi lấy chi tiết tour:', error);
-      setSelectedPoiIdsForEdit([]);
+      alert('Không tải được thông tin Tour. Vui lòng thử lại.');
     } finally {
-      setLoadingEditTourPois(false);
+      setLoadingEditTour(false);
     }
   };
 
@@ -991,15 +993,36 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
                 )}
               </div>
 
-              <EditTourModal
-                tour={editingTour}
-                isOpen={editingTour !== null}
-                poiList={poiList}
-                initialSelectedPoiIds={selectedPoiIdsForEdit}
-                loadingPois={loadingEditTourPois}
-                onClose={() => setEditingTour(null)}
-                onSave={handleSaveFullTour}
-              />
+              {loadingEditTour && (
+                <div
+                  style={{
+                    position: 'fixed',
+                    inset: 0,
+                    backgroundColor: 'rgba(15, 23, 42, 0.6)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    zIndex: 9999,
+                    color: '#FFFFFF',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                  }}
+                >
+                  Đang tải thông tin Tour...
+                </div>
+              )}
+              {editingTour && (
+                <EditTourModal
+                  key={editingTour.id}
+                  tour={editingTour}
+                  isOpen
+                  poiList={poiList}
+                  initialSelectedPoiIds={selectedPoiIdsForEdit}
+                  loadingPois={poiListLoading}
+                  onClose={() => setEditingTour(null)}
+                  onSave={handleSaveFullTour}
+                />
+              )}
             </div>
           )}
 

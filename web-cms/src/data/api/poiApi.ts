@@ -39,8 +39,8 @@ export interface UpdatePoiPayload {
 
 export const poiApi = {
   // 💡 Lấy danh sách POI từ Postgres DB
-  getPois: async () => {
-    const res = await apiClient.get('/pois');
+  getPois: async (languageCode = 'vi') => {
+    const res = await apiClient.get('/pois', { params: { lang: languageCode } });
     // Bóc tách envelope chuẩn { success: true, data: [...] }
     return res.data.success ? res.data.data : res.data;
   },
