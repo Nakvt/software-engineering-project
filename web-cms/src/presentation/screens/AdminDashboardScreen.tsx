@@ -1,4 +1,30 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import axios from 'axios';
+import { analyticsApi, MOCK_SESSION_ERROR } from '../../data/api/analyticsApi';
+import type { HeatmapPoint, DashboardStats } from '../../data/api/analyticsApi';
+import { poiApi } from '../../data/api/poiApi';
+import type { UpdatePoiPayload } from '../../data/api/poiApi';
+import { tourApi } from '../../data/api/tourApi';
+import type { TourItem } from '../../data/api/tourApi';
+import { EditPoiModal } from '../components/editPOIModal';
+import { EditTourModal } from '../components/editTourModal';
+import { SpatialHeatmapMap } from '../components/SpatialHeatmapMap';
+import type { FullTourUpdatePayload } from '../components/editTourModal';
+
+const ONLINE_SESSIONS_REFRESH_MS = 30_000;
+
+function describeOnlineSessionsError(error: unknown): string {
+  if (error instanceof Error && error.message === MOCK_SESSION_ERROR) {
+    return 'Phiên đăng nhập cũ không có token thật. Vui lòng đăng xuất và đăng nhập lại.';
+  }
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status;
+    if (!error.response) return 'Không kết nối được máy chủ backend.';
+    if (status === 401) return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
+    if (status === 403) return 'Tài khoản không có quyền xem thống kê này.';
+  }
+  return 'Không tải được số phiên online.';
+}
 
 interface AdminDashboardScreenProps {
   onLogout?: () => void;
@@ -10,6 +36,23 @@ interface LanguageOption {
   flag: string;
   speechLang: string;
 }
+
+interface PoiItem {
+  id: string;
+  code?: string;
+  name: string;
+  location: { lat: number; lng: number };
+  radius: number;
+  priority?: number;
+  imageUrl?: string;
+  audio?: {
+    audioUrl?: string;
+    ttsScript?: string;
+    duration?: number;
+  };
+}
+
+type EditablePoi = PoiItem & Pick<UpdatePoiPayload, 'description' | 'latitude' | 'longitude' | 'audio_url' | 'image_url'>;
 
 const LANGUAGES: LanguageOption[] = [
   { code: 'vi', name: 'Tiếng Việt', flag: 'https://flagcdn.com/w40/vn.png', speechLang: 'vi-VN' },
@@ -39,493 +82,424 @@ const ADMIN_TRANSLATIONS: Record<string, Record<string, string>> = {
     poiListTitle: 'Danh sách POI hiện có',
     tourHeader: 'Quản lý Tour & Liên kết Danh mục POI',
     createTourTitle: 'Tạo Tour Du Lịch Mới',
-    tourNamePlaceholder: 'Nhập tên tour...',
-    createTourBtn: 'Khởi tạo Tour',
+    tourNamePlaceholder: 'Nhập tên tour du lịch mới...',
+    createTourBtn: 'Khởi tạo Tour & Liên kết POI',
     tourListTitle: 'Danh sách Tour hiện tại',
     analyticsHeader: 'Tương tác & Spatial Heatmap',
-    activeDevices: 'THIẾT BỊ ĐANG HIỆN HÀNH',
+    activeDevices: 'PHIÊN ĐANG ONLINE',
     totalStreams: 'TỔNG LƯỢT NGHE (ANONYMOUS)',
     avgDuration: 'THỜI LƯỢNG NGHE TRUNG BÌNH',
     topPoi: 'TOP POI ĐƯỢC NGHE NHIỀU NHẤT',
     heatmapTitle: 'Bản đồ nhiệt (Spatial Heatmap)',
-    heatmapDesc: 'Hiển thị trực quan điểm nóng kèm theo tên của từng POI trong hệ thống.',
+    heatmapDesc: 'Hiển thị trực quan cường độ điểm nóng dựa trên tương tác thực tế từ CSDL.',
     close: 'Đóng',
     qrTitle: 'Mã QR Địa Điểm',
     qrSub: 'Bật ứng dụng Mobile để quét mã trực tiếp',
     preview: 'Nghe',
     stop: 'Dừng',
+    delete: 'Xóa',
     coordsLabel: 'Tọa độ',
     poiCountLabel: 'Số lượng POI',
     poiPointsSuffix: 'điểm',
     minutesUnit: 'phút',
     poiCodeLabel: 'Mã POI',
     activeStatus: 'Hoạt động',
-    draftStatus: 'Bản nháp'
+    draftStatus: 'Bản nháp',
   },
-  en: {
-    siteTitle: 'Tourism CMS - Linh Ung Pagoda',
-    navPoi: 'POI & Content Management',
-    navTour: 'Tour & QR Code Management',
-    navAnalytics: 'Analytics & Spatial Heatmap',
-    logout: 'Logout System',
-    cmsHeader: 'CMS Location Center & Multi-language Narration',
-    addPoiTitle: 'Add New POI Location',
-    poiNamePlaceholder: 'POI location name...',
-    poiImgPlaceholder: 'Image URL...',
-    latPlaceholder: 'Latitude...',
-    lngPlaceholder: 'Longitude...',
-    radiusPlaceholder: 'Geofence Radius (m)...',
-    priorityPlaceholder: 'Priority...',
-    scriptPlaceholder: 'Sample narration script...',
-    savePoiBtn: '+ Save New Location',
-    poiListTitle: 'Existing POI List',
-    tourHeader: 'Tour & POI Category Management',
-    createTourTitle: 'Create New Tour',
-    tourNamePlaceholder: 'Enter tour name...',
-    createTourBtn: 'Initialize Tour',
-    tourListTitle: 'Current Tour List',
-    analyticsHeader: 'Interactions & Spatial Heatmap',
-    activeDevices: 'ACTIVE DEVICES',
-    totalStreams: 'TOTAL STREAMS (ANONYMOUS)',
-    avgDuration: 'AVERAGE LISTENING DURATION',
-    topPoi: 'TOP MOST LISTENED POI',
-    heatmapTitle: 'Spatial Heatmap',
-    heatmapDesc: 'Visualizing hotspots along with the name of each POI.',
-    close: 'Close',
-    qrTitle: 'Location QR Code',
-    qrSub: 'Open Mobile app to scan directly',
-    preview: 'Listen',
-    stop: 'Stop',
-    coordsLabel: 'Coordinates',
-    poiCountLabel: 'POI Count',
-    poiPointsSuffix: 'points',
-    minutesUnit: 'mins',
-    poiCodeLabel: 'POI Code',
-    activeStatus: 'Active',
-    draftStatus: 'Draft'
-  },
-  zh: {
-    siteTitle: '旅游内容管理系统 - 灵应寺',
-    navPoi: 'POI 与内容管理',
-    navTour: '旅游路线与二维码管理',
-    navAnalytics: '互动与空间热力图',
-    logout: '退出系统',
-    cmsHeader: 'CMS 地点中心与多语言讲解管理',
-    addPoiTitle: '添加新 POI 地点',
-    poiNamePlaceholder: 'POI 地点名称...',
-    poiImgPlaceholder: '图片链接...',
-    latPlaceholder: '纬度...',
-    lngPlaceholder: '经度...',
-    radiusPlaceholder: '地理围栏半径 (米)...',
-    priorityPlaceholder: '优先级...',
-    scriptPlaceholder: '示例文本讲解...',
-    savePoiBtn: '+ 保存新地点',
-    poiListTitle: '现有 POI 列表',
-    tourHeader: '旅游路线与 POI 分类管理',
-    createTourTitle: '创建新旅游路线',
-    tourNamePlaceholder: '输入路线名称...',
-    createTourBtn: '初始化路线',
-    tourListTitle: '当前路线列表',
-    analyticsHeader: '互动与空间热力图',
-    activeDevices: '当前活跃设备',
-    totalStreams: '总收听次数 (匿名)',
-    avgDuration: '平均收听时长',
-    topPoi: '最热门 POI',
-    heatmapTitle: '空间热力图',
-    heatmapDesc: '直观显示热点以及每个 POI 的名称。',
-    close: '关闭',
-    qrTitle: '地点二维码',
-    qrSub: '打开手机App直接扫描',
-    preview: '收听',
-    stop: '停止',
-    coordsLabel: '坐标',
-    poiCountLabel: 'POI 数量',
-    poiPointsSuffix: '个地点',
-    minutesUnit: '分钟',
-    poiCodeLabel: 'POI 代码',
-    activeStatus: '活跃',
-    draftStatus: '草稿'
-  },
-  ja: {
-    siteTitle: 'ツーリズム CMS - リンウン寺',
-    navPoi: 'POI & コンテンツ管理',
-    navTour: 'ツアー & QRコード管理',
-    navAnalytics: 'インタラクション & ヒートマップ',
-    logout: 'システムからログアウト',
-    cmsHeader: 'CMS ロケーションセンター & 多言語音声ガイド',
-    addPoiTitle: '新規 POI 場所の追加',
-    poiNamePlaceholder: 'POI名...',
-    poiImgPlaceholder: '画像URL...',
-    latPlaceholder: '緯度...',
-    lngPlaceholder: '経度...',
-    radiusPlaceholder: 'ジオフェンス半径 (m)...',
-    priorityPlaceholder: '優先度...',
-    scriptPlaceholder: '音声ガイドスクリプト...',
-    savePoiBtn: '+ 新規場所を保存',
-    poiListTitle: '既存の POI リスト',
-    tourHeader: 'ツアー & POI カテゴリ管理',
-    createTourTitle: '新規ツアー作成',
-    tourNamePlaceholder: 'ツアー名を入力...',
-    createTourBtn: 'ツアーを作成',
-    tourListTitle: '現在のツアーリスト',
-    analyticsHeader: 'インタラクション & スペシャルヒートマップ',
-    activeDevices: 'アクティブデバイス',
-    totalStreams: '総ストリーミング数 (匿名)',
-    avgDuration: '平均リスニング時間',
-    topPoi: '最も聴かれた POI',
-    heatmapTitle: 'スペシャルヒートマップ',
-    heatmapDesc: '各 POI の名前と一緒にホットスポットを視覚化します。',
-    close: '閉じる',
-    qrTitle: '場所のQRコード',
-    qrSub: 'モバイルアプリを開いて直接スキャン',
-    preview: '聴く',
-    stop: '停止',
-    coordsLabel: '座標',
-    poiCountLabel: 'POI数',
-    poiPointsSuffix: '箇所',
-    minutesUnit: '分',
-    poiCodeLabel: 'POIコード',
-    activeStatus: 'アクティブ',
-    draftStatus: '下書き'
-  },
-  ko: {
-    siteTitle: '관광 CMS - 린응 사원',
-    navPoi: 'POI 및 콘텐츠 관리',
-    navTour: '투어 및 QR 코드 관리',
-    navAnalytics: '상호 작용 및 히트맵',
-    logout: '시스템 로그아웃',
-    cmsHeader: 'CMS 위치 센터 및 다국어 해설 관리',
-    addPoiTitle: '새 POI 위치 추가',
-    poiNamePlaceholder: 'POI 위치 이름...',
-    poiImgPlaceholder: '이미지 링크...',
-    latPlaceholder: '위도...',
-    lngPlaceholder: '경도...',
-    radiusPlaceholder: '지오펜스 반경 (m)...',
-    priorityPlaceholder: '우선순위...',
-    scriptPlaceholder: '해설 대본 샘플...',
-    savePoiBtn: '+ 새 위치 저장',
-    poiListTitle: '기존 POI 목록',
-    tourHeader: '투어 및 POI 카테고리 관리',
-    createTourTitle: '새 투어 생성',
-    tourNamePlaceholder: '투어 이름 입력...',
-    createTourBtn: '투어 초기화',
-    tourListTitle: '현재 투어 목록',
-    analyticsHeader: '상호 작용 및 공간 히트맵',
-    activeDevices: '현재 활성 기기',
-    totalStreams: '총 스트림 (익명)',
-    avgDuration: '평균 청취 시간',
-    topPoi: '가장 많이 청취된 POI',
-    heatmapTitle: '공간 히트맵',
-    heatmapDesc: '각 POI의 이름과 함께 핫스팟을 시각화합니다.',
-    close: '닫기',
-    qrTitle: '위치 QR 코드',
-    qrSub: '모바일 앱을 켜고 직접 스캔하세요',
-    preview: '듣기',
-    stop: '중지',
-    coordsLabel: '좌표',
-    poiCountLabel: 'POI 수',
-    poiPointsSuffix: '개',
-    minutesUnit: '분',
-    poiCodeLabel: 'POI 코드',
-    activeStatus: '활성',
-    draftStatus: '초안'
-  }
 };
-
-const MULTI_LANG_NAMES: Record<string, Record<string, string>> = {
-  'P-01': {
-    vi: 'Cổng Tam Quan',
-    en: 'Tam Quan Gate',
-    zh: '三关门',
-    ja: '三門 (タムクアン門)',
-    ko: '삼관문'
-  },
-  'P-02': {
-    vi: 'Tòa chính điện',
-    en: 'Main Hall',
-    zh: '正殿',
-    ja: '本殿',
-    ko: '대웅전'
-  },
-  'P-03': {
-    vi: 'Tượng Phật Quan Âm',
-    en: 'Lady Buddha Statue',
-    zh: '观音佛像',
-    ja: '観音菩薩像',
-    ko: '해수관음상'
-  },
-  'P-04': {
-    vi: 'Tháp Xá Lợi',
-    en: 'Sarira Tower',
-    zh: '舍利塔',
-    ja: '舎利塔',
-    ko: '사리탑'
-  },
-  'P-05': {
-    vi: 'Vườn Lâm Tỳ Ni',
-    en: 'Lumbini Garden',
-    zh: '蓝毗尼园',
-    ja: 'ルンビニ園',
-    ko: '룸비니 정원'
-  }
-};
-
-const MULTI_LANG_TOURS: Record<string, Record<string, string>> = {
-  'T-01': {
-    vi: 'Tour Di Sản Bãi Bụt',
-    en: 'Bai But Heritage Tour',
-    zh: '拜佛遗产之旅',
-    ja: 'バイブット遺産ツアー',
-    ko: '바이붓 유산 투어'
-  },
-  'T-02': {
-    vi: 'Tour Khám Phá Tâm Linh',
-    en: 'Spiritual Discovery Tour',
-    zh: '心灵探索之旅',
-    ja: 'スピリチュアル発見ツアー',
-    ko: '영성 탐방 투어'
-  }
-};
-
-const MULTI_LANG_SCRIPTS: Record<string, Record<string, string>> = {
-  'P-01': {
-    vi: 'Cổng Tam Quan là cánh cổng dẫn lối vào khuôn viên chùa Linh Ứng Bãi Bụt. Cổng được thiết kế theo lối kiến trúc Việt cổ, mái ngói lưu ly cong vút hai đầu.',
-    en: 'The Tam Quan Gate is the gateway leading into the grounds of Linh Ung Bai But Pagoda. The gate is designed in traditional Vietnamese architecture.',
-    zh: '三关门是通往灵应寺拜佛园区的入口，采用传统越南建筑风格，两端飞檐翘角。',
-    ja: '三門（タムクアン門）は、リンウン寺の境内への入り口であり、ベトナムの伝統的な建築様式で造られています。',
-    ko: '삼관문은 링응사 바이붓 사원 내부로 들어가는 입구입니다. 이 문은 베트남 전통 건축 양식으로 지어졌습니다.'
-  },
-  'P-02': {
-    vi: 'Chính điện được lợp bằng mái ngói uốn cong có hình rồng, bao quanh là các trụ cột to vững chắc thờ các pho tượng lớn.',
-    en: 'The Main Hall features curved tiled roofs with dragon motifs, surrounded by sturdy pillars.',
-    zh: '正殿采用龙形翘角屋顶，四周环绕着坚固的柱子。',
-    ja: '本殿は竜の形をした反り屋根を持ち、頑丈な柱に囲まれています。',
-    ko: '본전은 용 모양의 곡선 기와지붕으로 지어졌습니다.'
-  },
-  'P-03': {
-    vi: 'Tượng Phật Quan Thế Âm có độ cao 67m, đường kính tòa sen 35m, là tượng Phật cao nhất khu vực Đông Nam Á.',
-    en: 'The Lady Buddha statue is 67 meters tall, recognized as the tallest Avalokiteshvara statue in Southeast Asia.',
-    zh: '观世音菩萨像高67米，是东南亚最高的观音菩萨像。',
-    ja: '高さ67メートルの観音菩薩像は、東南アジアで最も高い観音像です。',
-    ko: '67m 높이의 관세음보살상은 동남아시아에서 가장 높습니다.'
-  },
-  'P-04': {
-    vi: 'Tháp Xá Lợi tọa lạc ở phía bên trái khu chánh điện, gồm 9 tầng đại diện cho 9 bậc tu hành trong Phật giáo.',
-    en: 'The Sarira Tower, located on the left side of the main hall, consists of 9 floors representing 9 stages.',
-    zh: '舍利塔位于正殿左侧，共9层，代表佛教的9个修行阶梯。',
-    ja: '舎利塔は本殿の左側に位置し、仏教の9つの修行階層を表す9階建てです。',
-    ko: '사리탑은 본전 왼쪽에 위치하며 9층으로 이루어져 있습니다.'
-  },
-  'P-05': {
-    vi: 'Công trình vườn Lâm Tỳ Ni nằm phía trước giảng đường, mô phỏng thánh tích thượng uyển kinh thành Ca Tỳ La Vệ.',
-    en: 'The Lumbini Garden located in front of the lecture hall simulates the sacred garden of Kapilavastu.',
-    zh: '蓝毗尼园位于讲堂前方，模拟释迦牟尼诞生地的圣迹。',
-    ja: 'ルンビニ園は講堂の前に位置し、仏陀誕生の聖地を模したものです。',
-    ko: '룸비니 정원은 붓다의 탄생지를 재현한 성스러운 정원입니다.'
-  }
-};
-
-const INITIAL_POIS = [
-  { id: 'P-01', latitude: 16.1001, longitude: 108.2778, radius: 30 },
-  { id: 'P-02', latitude: 16.1005, longitude: 108.2781, radius: 50 },
-  { id: 'P-03', latitude: 16.1012, longitude: 108.279, radius: 60 },
-  { id: 'P-04', latitude: 16.1008, longitude: 108.2775, radius: 40 },
-  { id: 'P-05', latitude: 16.1002, longitude: 108.2770, radius: 35 }
-];
 
 export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLogout }) => {
   const [currentLang, setCurrentLang] = useState('vi');
   const [isLangMenuOpen, setIsLangMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'cms' | 'tours' | 'analytics'>('cms');
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
-  const [selectedPoiForQR, setSelectedPoiForQR] = useState<any | null>(null);
+  const [selectedPoiForQR, setSelectedPoiForQR] = useState<(PoiItem & { name: string }) | null>(null);
+  const [selectedPoi, setSelectedPoi] = useState<EditablePoi | null>(null);
 
   const t = ADMIN_TRANSLATIONS[currentLang] || ADMIN_TRANSLATIONS['vi'];
-  const selectedLangObj = LANGUAGES.find(l => l.code === currentLang) || LANGUAGES[0];
+  const selectedLangObj = LANGUAGES.find((l) => l.code === currentLang) || LANGUAGES[0];
 
-  const [activeUsersCount, setActiveUsersCount] = useState<number>(0);
+  // useEffect(() => {
+  //   console.log('hello');
+  // }, []);
+
+  // 1. POI State
+  const [poiList, setPoiList] = useState<PoiItem[]>([]);
+  const [poiListLoading, setPoiListLoading] = useState<boolean>(true);
+  const [submittingPoi, setSubmittingPoi] = useState<boolean>(false);
+  const [deletingPoiId, setDeletingPoiId] = useState<string | null>(null);
+
+  // 2. Tour State
+  const [tourList, setTourList] = useState<TourItem[]>([]);
+  const [tourListLoading, setTourListLoading] = useState<boolean>(true);
+  const [newTourName, setNewTourName] = useState('');
+  const [newTourDesc, setNewTourDesc] = useState('');
+  const [newTourDuration, setNewTourDuration] = useState('');
+  const [newTourDistance, setNewTourDistance] = useState('');
+  const [newTourThumbnail, setNewTourThumbnail] = useState('');
+  const [selectedPoiIds, setSelectedPoiIds] = useState<string[]>([]);
+  const [submittingTour, setSubmittingTour] = useState<boolean>(false);
+  const [deletingTourId, setDeletingTourId] = useState<string | null>(null);
+
+  // State Modal chỉnh sửa toàn bộ Tour
+  const [editingTour, setEditingTour] = useState<TourItem | null>(null);
+  const [selectedPoiIdsForEdit, setSelectedPoiIdsForEdit] = useState<string[]>([]);
+  const [loadingEditTour, setLoadingEditTour] = useState<boolean>(false);
+
+  // 3. Analytics State
+  const [onlineSessions, setOnlineSessions] = useState<number | null>(null);
+  const [onlineSessionsLoading, setOnlineSessionsLoading] = useState<boolean>(true);
+  const [onlineSessionsError, setOnlineSessionsError] = useState<string | null>(null);
+  const [heatmapPoints, setHeatmapPoints] = useState<HeatmapPoint[]>([]);
+  const [stats, setStats] = useState<DashboardStats>({ totalStreams: 0, avgDurationMinutes: 0, topPoiName: '—' });
+
+  // Tải danh sách POI từ CSDL
+  const fetchPois = useCallback(async (languageCode: string): Promise<boolean> => {
+    setPoiListLoading(true);
+    try {
+      const data = await poiApi.getPois(languageCode);
+      setPoiList(Array.isArray(data) ? data : []);
+      return true;
+    } catch (error: unknown) {
+      console.error('Lỗi lấy POI:', error);
+      return false;
+    } finally {
+      setPoiListLoading(false);
+    }
+  }, []);
+
+  const handleOpenEditModal = (poi: PoiItem) => {
+    setSelectedPoi({
+      ...poi,
+      description: poi.audio?.ttsScript || '',
+      latitude: poi.location?.lat ?? 0,
+      longitude: poi.location?.lng ?? 0,
+      audio_url: poi.audio?.audioUrl || '',
+      image_url: poi.imageUrl || '',
+    });
+  };
+
+  const handleSavePoi = async (updatedData: UpdatePoiPayload & { id: string }) => {
+    const targetId = updatedData.id || selectedPoi?.id;
+
+    if (!targetId) {
+      alert('Không tìm thấy ID của POI đang chọn. Vui lòng tải lại danh sách và thử lại.');
+      return;
+    }
+
+    const latitude = Number(updatedData.latitude ?? updatedData.location?.lat ?? 0);
+    const longitude = Number(updatedData.longitude ?? updatedData.location?.lng ?? 0);
+    const radius = Number(updatedData.radius_meters ?? updatedData.radius ?? 30);
+    const name_default = updatedData.name_default || updatedData.name || '';
+    const description_default = updatedData.description_default || updatedData.description || '';
+
+    const normalizedPayload: UpdatePoiPayload = {
+      ...updatedData,
+      name_default,
+      name: name_default,
+      description_default,
+      description: description_default,
+      latitude,
+      longitude,
+      radius,
+      radius_meters: radius,
+      location: { lat: latitude, lng: longitude },
+    };
+
+    try {
+      await poiApi.updatePoi(targetId, normalizedPayload);
+      alert('Cập nhật địa điểm POI thành công!');
+      setSelectedPoi(null);
+
+      const reloaded = await fetchPois(currentLang);
+      if (!reloaded) {
+        alert('Đã cập nhật POI nhưng không tải lại được danh sách. Vui lòng tải lại trang.');
+      }
+    } catch (error: unknown) {
+      console.error('❌ Lỗi khi lưu POI:', error);
+      if (axios.isAxiosError(error)) {
+        alert(error.response?.data?.error || error.response?.data?.message || 'Lỗi không thể cập nhật POI');
+      } else {
+        alert('Lỗi không thể cập nhật POI');
+      }
+    }
+  };
 
   useEffect(() => {
-    const fetchActiveSessions = async () => {
+    let isMounted = true;
+    const loadData = async () => {
       try {
-        const response = await fetch('/api/admin/online-sessions');
-        if (response.ok) {
-          const data = await response.json();
-          setActiveUsersCount(data.count ?? data.activeCount ?? 0);
+        await fetchPois(currentLang);
+      } catch (err) {
+        if (isMounted) {
+          console.error('Lỗi khi tải danh sách POI:', err);
         }
-      } catch (error) {
-        console.error('Failed to fetch online sessions:', error);
       }
     };
 
-    fetchActiveSessions();
-    const intervalId = setInterval(fetchActiveSessions, 30000);
-    return () => clearInterval(intervalId);
-  }, []);
+    void loadData();
 
-  const [totalStreams, setTotalStreams] = useState<number>(() => {
-    const saved = localStorage.getItem('tourist_total_streams');
-    return saved ? Number(saved) : 199;
-  });
+    return () => {
+      isMounted = false;
+    };
+  }, [currentLang, fetchPois]);
 
+  // Tải danh sách Tour từ CSDL Neon
   useEffect(() => {
-    localStorage.setItem('tourist_total_streams', totalStreams.toString());
-  }, [totalStreams]);
+    if (activeTab !== 'tours') return;
+    let isMounted = true;
+    tourApi
+      .getTours()
+      .then((data) => {
+        if (isMounted) {
+          setTourList(data || []);
+          setTourListLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error('Lỗi lấy danh sách Tour:', err);
+        if (isMounted) setTourListLoading(false);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, [activeTab]);
 
-  const [poiList, setPoiList] = useState(INITIAL_POIS);
+  // Tải Analytics & Heatmap
+  useEffect(() => {
+    if (activeTab !== 'analytics') return;
+
+    let cancelled = false;
+
+    analyticsApi
+      .getHeatmapData()
+      .then((data) => {
+        if (!cancelled) setHeatmapPoints(data);
+      })
+      .catch(console.error);
+
+    analyticsApi
+      .getDashboardStats()
+      .then((data) => {
+        if (!cancelled) setStats(data);
+      })
+      .catch(console.error);
+
+    const loadSessions = async () => {
+      try {
+        const data = await analyticsApi.getOnlineSessions();
+        if (cancelled) return;
+        setOnlineSessions(data.onlineSessions);
+        setOnlineSessionsError(null);
+      } catch (error: unknown) {
+        if (cancelled) return;
+        setOnlineSessions(null);
+        setOnlineSessionsError(describeOnlineSessionsError(error));
+      } finally {
+        if (!cancelled) setOnlineSessionsLoading(false);
+      }
+    };
+
+    void loadSessions();
+    const timer = window.setInterval(() => void loadSessions(), ONLINE_SESSIONS_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeTab]);
 
   const [newPoi, setNewPoi] = useState({
     name: '',
     image: '',
     latitude: '',
     longitude: '',
-    radius: '',
-    priority: '',
-    script: '',
+    radius: '30',
+    priority: '10',
+    script: 'Tượng Quan Thế Âm tại Chùa Linh Ứng Bãi Bụt cao 67m...',
   });
 
-  useEffect(() => {
-    const defaultScript = MULTI_LANG_SCRIPTS['P-01'][currentLang] || MULTI_LANG_SCRIPTS['P-01']['vi'];
-    setNewPoi(prev => ({
-      ...prev,
-      script: defaultScript
-    }));
-  }, [currentLang]);
-
-  const [tourList, setTourList] = useState([
-    { id: 'T-01', poiCount: 5, isRawActive: true },
-    { id: 'T-02', poiCount: 3, isRawActive: false },
-  ]);
-  const [newTourName, setNewTourName] = useState('');
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    if (activeTab === 'analytics') {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-      bgGrad.addColorStop(0, '#f8fafc');
-      bgGrad.addColorStop(1, '#f1f5f9');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 1;
-      for (let x = 0; x < canvas.width; x += 50) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, canvas.height);
-        ctx.stroke();
-      }
-      for (let y = 0; y < canvas.height; y += 50) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(canvas.width, y);
-        ctx.stroke();
-      }
-
-      poiList.forEach((_, index) => {
-        const stepX = canvas.width / (poiList.length + 1);
-        const x = stepX * (index + 1);
-        const y = 130 + Math.sin(index * 1.2) * 50;
-        const r = 85;
-
-        const gradient = ctx.createRadialGradient(x, y, 0, x, y, r);
-        gradient.addColorStop(0, 'rgba(239, 68, 68, 0.85)');
-        gradient.addColorStop(0.35, 'rgba(245, 158, 11, 0.7)');
-        gradient.addColorStop(0.7, 'rgba(59, 130, 246, 0.35)');
-        gradient.addColorStop(1, 'rgba(59, 130, 246, 0)');
-
-        ctx.fillStyle = gradient;
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(x, y, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#EF4444';
-        ctx.beginPath();
-        ctx.arc(x, y, 3, 0, Math.PI * 2);
-        ctx.fill();
-      });
-    }
-  }, [activeTab, poiList]);
-
-  const handleAddPoi = () => {
-    if (!newPoi.name) {
-      alert('Vui lòng nhập tên địa điểm POI!');
+  // Thêm POI mới
+  const handleAddPoi = async () => {
+    if (!newPoi.name || !newPoi.latitude || !newPoi.longitude) {
+      alert('Vui lòng nhập Tên địa điểm, Vĩ độ và Kinh độ!');
       return;
     }
-    const newId = `P-0${poiList.length + 1}`;
-    const createdPoi = {
-      id: newId,
-      latitude: Number(newPoi.latitude) || 16.1000,
-      longitude: Number(newPoi.longitude) || 108.2700,
-      radius: Number(newPoi.radius) || 30,
-    };
-    if (!MULTI_LANG_NAMES[newId]) {
-      MULTI_LANG_NAMES[newId] = {
-        vi: newPoi.name,
-        en: newPoi.name,
-        zh: newPoi.name,
-        ja: newPoi.name,
-        ko: newPoi.name
+
+    try {
+      setSubmittingPoi(true);
+
+      const payload = {
+        code: `POI_${Date.now()}`,
+        name: newPoi.name.trim(),
+        location: { lat: Number(newPoi.latitude), lng: Number(newPoi.longitude) },
+        radius: Number(newPoi.radius) || 20,
+        priority: Number(newPoi.priority) || 1,
+        cooldownSeconds: 300,
+        imageUrl: newPoi.image.trim() || undefined,
+        content: {
+          languageCode: currentLang,
+          accent: 'north',
+          title: newPoi.name.trim(),
+          description: newPoi.script.trim(),
+          ttsScript: newPoi.script.trim(),
+        },
       };
+
+      await poiApi.createPoi(payload);
+      alert('Thêm địa điểm POI thành công vào CSDL!');
+
+      setNewPoi({ name: '', image: '', latitude: '', longitude: '', radius: '30', priority: '10', script: '' });
+      fetchPois(currentLang);
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error)) {
+        alert(error.response?.data?.error || 'Lỗi không thể lưu POI vào CSDL');
+      } else {
+        alert('Lỗi không thể lưu POI vào CSDL');
+      }
+    } finally {
+      setSubmittingPoi(false);
     }
-    if (!MULTI_LANG_SCRIPTS[newId]) {
-      MULTI_LANG_SCRIPTS[newId] = {
-        vi: newPoi.script,
-        en: `Description for ${newPoi.name}`,
-        zh: `${newPoi.name} 简介`,
-        ja: `${newPoi.name} の説明`,
-        ko: `${newPoi.name} 설명`
-      };
-    }
-    setPoiList([createdPoi, ...poiList]);
-    setNewPoi({
-      name: '',
-      image: '',
-      latitude: '',
-      longitude: '',
-      radius: '',
-      priority: '',
-      script: MULTI_LANG_SCRIPTS['P-01'][currentLang] || MULTI_LANG_SCRIPTS['P-01']['vi'],
-    });
-    alert('Thêm địa điểm POI thành công!');
   };
 
-  const handleAddTour = () => {
-    if (!newTourName) {
+  // Xóa POI
+  const handleDeletePoi = async (poiId: string, poiName: string) => {
+    if (!poiId) {
+      alert('Không tìm thấy ID hợp lệ của địa điểm này!');
+      return;
+    }
+
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa địa điểm "${poiName}" khỏi CSDL?`)) {
+      return;
+    }
+
+    try {
+      setDeletingPoiId(poiId);
+      await poiApi.deletePoi(poiId);
+      alert(`Đã xóa địa điểm "${poiName}" thành công khỏi CSDL!`);
+      setPoiList((prevPois) => prevPois.filter((poi) => poi.id !== poiId));
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error)) {
+        alert(error.response?.data?.error || 'Lỗi không có quyền hoặc không xóa được POI');
+      } else {
+        alert('Lỗi không thể xóa POI khỏi CSDL');
+      }
+    } finally {
+      setDeletingPoiId(null);
+    }
+  };
+
+  const toggleSelectPoiForTour = (poiId: string) => {
+    setSelectedPoiIds((prev) => (prev.includes(poiId) ? prev.filter((id) => id !== poiId) : [...prev, poiId]));
+  };
+
+  const handleAddTour = async () => {
+    if (!newTourName.trim()) {
       alert('Vui lòng nhập tên lộ trình tour!');
       return;
     }
-    const newId = `T-0${tourList.length + 1}`;
-    MULTI_LANG_TOURS[newId] = {
-      vi: newTourName,
-      en: newTourName,
-      zh: newTourName,
-      ja: newTourName,
-      ko: newTourName
-    };
-    const createdTour = {
-      id: newId,
-      poiCount: poiList.length,
-      isRawActive: false,
-    };
-    setTourList([createdTour, ...tourList]);
-    setNewTourName('');
-    alert('Khởi tạo lộ trình Tour thành công!');
+    try {
+      setSubmittingTour(true);
+      const createdTour = await tourApi.createTour({
+        name: newTourName.trim(),
+        description: newTourDesc.trim(),
+        estimatedDurationMinutes: newTourDuration.trim() !== '' ? Number(newTourDuration) : null,
+        distanceKm: newTourDistance.trim() !== '' ? Number(newTourDistance) : null,
+        thumbnailUrl: newTourThumbnail.trim(),
+        poiIds: selectedPoiIds,
+      });
+      alert('Khởi tạo lộ trình Tour thành công vào CSDL!');
+      setTourList([{ ...createdTour, poiCount: selectedPoiIds.length }, ...tourList]);
+      setNewTourName('');
+      setNewTourDesc('');
+      setNewTourDuration('');
+      setNewTourDistance('');
+      setNewTourThumbnail('');
+      setSelectedPoiIds([]);
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error)) {
+        alert(error.response?.data?.error || 'Lỗi tạo Tour');
+      } else {
+        alert('Lỗi không thể tạo Tour trong CSDL');
+      }
+    } finally {
+      setSubmittingTour(false);
+    }
   };
 
-  const handleTextToSpeech = (item: any) => {
+  const handleOpenEditTourModal = async (tour: TourItem) => {
+    setEditingTour(null);
+    setSelectedPoiIdsForEdit([]);
+    setLoadingEditTour(true);
+    try {
+      const detail = await tourApi.getTourDetail(tour.id);
+      setSelectedPoiIdsForEdit(Array.isArray(detail?.pois) ? detail.pois.map((p) => p.id) : []);
+      setEditingTour(detail);
+    } catch (error) {
+      console.error('Lỗi lấy chi tiết tour:', error);
+      alert('Không tải được thông tin Tour. Vui lòng thử lại.');
+    } finally {
+      setLoadingEditTour(false);
+    }
+  };
+
+  const handleSaveFullTour = async (tourId: string, payload: FullTourUpdatePayload) => {
+    try {
+      await tourApi.updateTour(tourId, payload);
+      alert('Cập nhật toàn bộ thông tin Tour & thứ tự POI thành công!');
+      setTourList((prev) =>
+        prev.map((t) =>
+          t.id === tourId
+            ? {
+                ...t,
+                name: payload.name,
+                description: payload.description,
+                estimatedDurationMinutes: payload.estimatedDurationMinutes,
+                distanceKm: payload.distanceKm,
+                thumbnailUrl: payload.thumbnailUrl,
+                poiCount: payload.poiIds.length,
+              }
+            : t
+        )
+      );
+      setEditingTour(null);
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error)) {
+        alert(error.response?.data?.error || 'Lỗi không thể cập nhật Tour');
+      } else {
+        alert('Lỗi không thể cập nhật Tour');
+      }
+    }
+  };
+
+  const handleDeleteTour = async (tourId: string, tourName: string) => {
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa Tour "${tourName}" không?`)) return;
+
+    try {
+      setDeletingTourId(tourId);
+      await tourApi.deleteTour(tourId);
+      alert('Xóa Tour thành công!');
+      setTourList((prevTours) => prevTours.filter((tour) => tour.id !== tourId));
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error)) {
+        alert(error.response?.data?.error || 'Không thể xóa Tour. Vui lòng thử lại sau.');
+      } else {
+        alert('Không thể xóa Tour. Vui lòng thử lại sau.');
+      }
+    } finally {
+      setDeletingTourId(null);
+    }
+  };
+
+  const handleLogoutAction = () => {
+    if (onLogout) {
+      onLogout();
+    } else {
+      localStorage.clear();
+      window.location.href = '/login';
+    }
+  };
+
+  const handleTextToSpeech = (item: PoiItem) => {
     if (!('speechSynthesis' in window)) {
       alert('Trình duyệt không hỗ trợ Web Speech API.');
       return;
@@ -539,18 +513,14 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
 
     window.speechSynthesis.cancel();
 
-    setTotalStreams(prev => {
-      const nextCount = prev + 1;
-      localStorage.setItem('tourist_total_streams', nextCount.toString());
-      return nextCount;
-    });
-
-    const currentScript = MULTI_LANG_SCRIPTS[item.id]?.[currentLang] || MULTI_LANG_SCRIPTS['P-01']['vi'];
+    const currentScript = item.audio?.ttsScript || item.name;
     const utterance = new SpeechSynthesisUtterance(currentScript);
     utterance.lang = selectedLangObj.speechLang;
 
     const voices = window.speechSynthesis.getVoices();
-    const matchedVoice = voices.find(v => v.lang.startsWith(selectedLangObj.speechLang) || v.lang.replace('_', '-').startsWith(selectedLangObj.speechLang));
+    const matchedVoice = voices.find(
+      (v) => v.lang.startsWith(selectedLangObj.speechLang) || v.lang.replace('_', '-').startsWith(selectedLangObj.speechLang)
+    );
     if (matchedVoice) {
       utterance.voice = matchedVoice;
     }
@@ -564,8 +534,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
 
   return (
     <div style={{ display: 'flex', width: '100vw', height: '100vh', margin: 0, padding: 0, boxSizing: 'border-box', backgroundColor: '#F8FAFC', fontFamily: 'Segoe UI, sans-serif', overflow: 'hidden' }}>
-      
-      {/* Sidebar Navigation Left */}
+      {/* Sidebar Navigation */}
       <div style={{ width: '280px', height: '100vh', backgroundColor: '#FFFFFF', padding: '24px 20px', borderRight: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', flexShrink: 0, boxSizing: 'border-box' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '32px' }}>
           <div style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: '#2563EB' }}></div>
@@ -595,19 +564,16 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
           </button>
         </div>
 
-        {onLogout && (
-          <button
-            onClick={onLogout}
-            style={{ marginTop: '16px', padding: '12px 16px', borderRadius: '8px', border: '1px solid #FCA5A5', backgroundColor: '#FEF2F2', color: '#DC2626', fontWeight: 700, fontSize: '13px', cursor: 'pointer', textAlign: 'left', flexShrink: 0 }}
-          >
-            🚪 {t.logout}
-          </button>
-        )}
+        <button
+          onClick={handleLogoutAction}
+          style={{ marginTop: '16px', padding: '12px 16px', borderRadius: '8px', border: '1px solid #FCA5A5', backgroundColor: '#FEF2F2', color: '#DC2626', fontWeight: 700, fontSize: '13px', cursor: 'pointer', textAlign: 'left', flexShrink: 0 }}
+        >
+          🚪 {t.logout}
+        </button>
       </div>
 
-      {/* Main Right Area */}
+      {/* Main Area */}
       <div style={{ flex: 1, height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        
         {/* Top Header */}
         <header style={{ backgroundColor: '#F8FAFC', color: '#0F172A', padding: '16px 32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0, borderBottom: '1px solid #E2E8F0' }}>
           <h2 style={{ fontSize: '16px', fontWeight: 800, margin: 0, color: '#1E293B' }}>{t.siteTitle}</h2>
@@ -646,11 +612,11 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
 
         {/* Scrollable Main Content */}
         <div style={{ flex: 1, padding: '32px', overflow: 'auto', boxSizing: 'border-box' }}>
+          {/* TAB 1: POI MANAGEMENT */}
           {activeTab === 'cms' && (
             <div>
               <h1 style={{ fontSize: '22px', fontWeight: 800, color: '#0F172A', marginBottom: '24px', marginTop: 0 }}>{t.cmsHeader}</h1>
 
-              {/* Form Add POI */}
               <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '12px', border: '1px solid #E2E8F0', marginBottom: '24px' }}>
                 <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#1E293B', marginTop: 0, marginBottom: '14px' }}>{t.addPoiTitle}</h3>
 
@@ -712,36 +678,47 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
                 <button
                   type="button"
                   onClick={handleAddPoi}
-                  style={{ backgroundColor: '#2563EB', color: '#FFFFFF', padding: '10px 16px', borderRadius: '8px', border: 'none', fontWeight: 700, fontSize: '13px', cursor: 'pointer' }}
+                  disabled={submittingPoi}
+                  style={{ backgroundColor: submittingPoi ? '#94A3B8' : '#2563EB', color: '#FFFFFF', padding: '10px 16px', borderRadius: '8px', border: 'none', fontWeight: 700, fontSize: '13px', cursor: submittingPoi ? 'not-allowed' : 'pointer' }}
                 >
-                  {t.savePoiBtn}
+                  {submittingPoi ? 'Đang lưu...' : t.savePoiBtn}
                 </button>
               </div>
 
-              {/* List of POIs */}
               <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', padding: '20px' }}>
-                <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#1E293B', marginTop: 0, marginBottom: '16px' }}>{t.poiListTitle} ({poiList.length})</h3>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  {poiList.map((item) => {
-                    const currentName = MULTI_LANG_NAMES[item.id]?.[currentLang] || MULTI_LANG_NAMES['P-01']['vi'];
-                    const currentScript = MULTI_LANG_SCRIPTS[item.id]?.[currentLang] || MULTI_LANG_SCRIPTS['P-01']['vi'];
+                <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#1E293B', marginTop: 0, marginBottom: '16px' }}>
+                  {t.poiListTitle} ({poiListLoading ? '...' : poiList.length})
+                </h3>
 
-                    return (
+                {poiListLoading ? (
+                  <div style={{ textAlign: 'center', padding: '20px', color: '#64748B', fontSize: '13px' }}>Đang tải dữ liệu POI từ CSDL...</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    {poiList.map((item) => (
                       <div key={item.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px', border: '1px solid #E2E8F0', borderRadius: '10px', backgroundColor: '#F8FAFC' }}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxWidth: '280px' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 700, color: '#2563EB' }}>{item.id}</span>
-                          <span style={{ fontSize: '14px', fontWeight: 700, color: '#0F172A' }}>{currentName}</span>
-                          <span style={{ fontSize: '12px', color: '#64748B' }}>{t.coordsLabel}: {item.latitude}, {item.longitude}</span>
+                          <span style={{ fontSize: '12px', fontWeight: 700, color: '#2563EB' }}>{item.code || item.id}</span>
+                          <span style={{ fontSize: '14px', fontWeight: 700, color: '#0F172A' }}>{item.name}</span>
+                          <span style={{ fontSize: '12px', color: '#64748B' }}>
+                            {t.coordsLabel}: {item.location?.lat}, {item.location?.lng}
+                          </span>
                         </div>
 
                         <div style={{ fontSize: '12px', color: '#475569', flex: 1, margin: '0 20px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {currentScript}
+                          {item.audio?.ttsScript || 'Chưa có kịch bản thuyết minh'}
                         </div>
 
                         <div style={{ display: 'flex', gap: '8px' }}>
                           <button
                             type="button"
-                            onClick={() => setSelectedPoiForQR({ ...item, name: currentName })}
+                            onClick={() => handleOpenEditModal(item)}
+                            style={{ padding: '6px 12px', backgroundColor: '#ffc107', color: '#000000', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                          >
+                            ✏️ Sửa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPoiForQR({ ...item, name: item.name })}
                             style={{ padding: '6px 10px', backgroundColor: '#EFF6FF', color: '#2563EB', border: '1px solid #BFDBFE', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
                           >
                             📱 QR
@@ -753,64 +730,204 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
                           >
                             {playingAudioId === item.id ? `⏹ ${t.stop}` : `▶ ${t.preview}`}
                           </button>
+
+                          <button
+                            type="button"
+                            disabled={deletingPoiId === item.id}
+                            onClick={() => handleDeletePoi(item.id, item.name)}
+                            style={{ padding: '6px 10px', backgroundColor: '#FEF2F2', color: '#DC2626', border: '1px solid #FCA5A5', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: deletingPoiId === item.id ? 'not-allowed' : 'pointer' }}
+                          >
+                            {deletingPoiId === item.id ? 'Đang xóa...' : '🗑️ Xóa'}
+                          </button>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
 
+          {/* TAB 2: TOUR MANAGEMENT */}
           {activeTab === 'tours' && (
             <div>
               <h1 style={{ fontSize: '22px', fontWeight: 800, color: '#0F172A', marginBottom: '24px', marginTop: 0 }}>{t.tourHeader}</h1>
 
+              {/* Form Tạo Tour Du Lịch Mới & Chọn POIs */}
               <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '12px', border: '1px solid #E2E8F0', marginBottom: '24px' }}>
                 <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#1E293B', marginTop: 0, marginBottom: '12px' }}>{t.createTourTitle}</h3>
-                <div style={{ display: 'flex', gap: '12px' }}>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '12px', marginBottom: '12px' }}>
                   <input
                     type="text"
                     placeholder={t.tourNamePlaceholder}
                     value={newTourName}
                     onChange={(e) => setNewTourName(e.target.value)}
-                    style={{ flex: 1, padding: '10px', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px' }}
+                    style={{ padding: '10px', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px' }}
                   />
-                  <button
-                    type="button"
-                    onClick={handleAddTour}
-                    style={{ backgroundColor: '#2563EB', color: '#FFFFFF', padding: '10px 16px', borderRadius: '8px', border: 'none', fontWeight: 700, fontSize: '13px', cursor: 'pointer' }}
-                  >
-                    {t.createTourBtn}
-                  </button>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="Thời lượng (phút)..."
+                    value={newTourDuration}
+                    onChange={(e) => setNewTourDuration(e.target.value)}
+                    style={{ padding: '10px', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px' }}
+                  />
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    placeholder="Khoảng cách (km)..."
+                    value={newTourDistance}
+                    onChange={(e) => setNewTourDistance(e.target.value)}
+                    style={{ padding: '10px', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px' }}
+                  />
                 </div>
-              </div>
 
-              <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', padding: '20px' }}>
-                <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#1E293B', marginTop: 0, marginBottom: '16px' }}>{t.tourListTitle}</h3>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {tourList.map((tour) => {
-                    const translatedTourName = MULTI_LANG_TOURS[tour.id]?.[currentLang] || MULTI_LANG_TOURS['T-01']['vi'];
-                    const statusText = tour.isRawActive ? t.activeStatus : t.draftStatus;
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '16px' }}>
+                  <input
+                    type="text"
+                    placeholder="Mô tả ngắn lộ trình tour du lịch..."
+                    value={newTourDesc}
+                    onChange={(e) => setNewTourDesc(e.target.value)}
+                    style={{ padding: '10px', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px' }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Link ảnh bìa Tour (Thumbnail URL)..."
+                    value={newTourThumbnail}
+                    onChange={(e) => setNewTourThumbnail(e.target.value)}
+                    style={{ padding: '10px', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px' }}
+                  />
+                </div>
 
-                    return (
-                      <div key={tour.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', border: '1px solid #E2E8F0', borderRadius: '8px', backgroundColor: '#F8FAFC' }}>
-                        <div>
-                          <div style={{ fontSize: '12px', fontWeight: 700, color: '#2563EB' }}>{tour.id}</div>
-                          <div style={{ fontSize: '14px', fontWeight: 700, color: '#0F172A' }}>{translatedTourName}</div>
-                          <div style={{ fontSize: '12px', color: '#64748B' }}>{t.poiCountLabel}: {tour.poiCount} {t.poiPointsSuffix}</div>
+                <div style={{ marginBottom: '16px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#475569', display: 'block', marginBottom: '8px' }}>
+                    📍 Tích chọn địa điểm POI theo thứ tự ghé thăm (1, 2, 3...):
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', maxHeight: '140px', overflowY: 'auto', border: '1px solid #E2E8F0', padding: '10px', borderRadius: '8px', backgroundColor: '#F8FAFC' }}>
+                    {poiList.map((poi) => {
+                      const idx = selectedPoiIds.indexOf(poi.id);
+                      const isSelected = idx !== -1;
+                      return (
+                        <div
+                          key={poi.id}
+                          onClick={() => toggleSelectPoiForTour(poi.id)}
+                          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', borderRadius: '6px', border: `1px solid ${isSelected ? '#2563EB' : '#CBD5E1'}`, backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF', cursor: 'pointer' }}
+                        >
+                          <span style={{ fontSize: '12px', fontWeight: isSelected ? 700 : 500, color: isSelected ? '#2563EB' : '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{poi.name}</span>
+                          {isSelected && <span style={{ backgroundColor: '#2563EB', color: '#FFF', borderRadius: '50%', width: '18px', height: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', fontWeight: 700 }}>{idx + 1}</span>}
                         </div>
-                        <span style={{ padding: '4px 10px', backgroundColor: tour.isRawActive ? '#DCFCE7' : '#FEF3C7', color: tour.isRawActive ? '#166534' : '#92400E', borderRadius: '12px', fontSize: '12px', fontWeight: 600 }}>
-                          {statusText}
-                        </span>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleAddTour}
+                  disabled={submittingTour}
+                  style={{ backgroundColor: submittingTour ? '#94A3B8' : '#2563EB', color: '#FFFFFF', padding: '10px 20px', borderRadius: '8px', border: 'none', fontWeight: 700, fontSize: '13px', cursor: submittingTour ? 'not-allowed' : 'pointer' }}
+                >
+                  {submittingTour ? 'Đang tạo...' : t.createTourBtn}
+                </button>
               </div>
+
+              {/* Danh sách Tour đầy đủ thông tin & Nút Sửa / Xóa */}
+              <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', padding: '20px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#1E293B', marginTop: 0, marginBottom: '16px' }}>
+                  {t.tourListTitle} ({tourListLoading ? '...' : tourList.length})
+                </h3>
+
+                {tourListLoading ? (
+                  <div style={{ textAlign: 'center', padding: '20px', color: '#64748B', fontSize: '13px' }}>Đang tải danh sách Tour từ CSDL...</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    {tourList.map((tour) => (
+                      <div key={tour.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 18px', border: '1px solid #E2E8F0', borderRadius: '10px', backgroundColor: '#F8FAFC' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flex: 1 }}>
+                          {tour.thumbnailUrl ? (
+                            <img
+                              src={tour.thumbnailUrl}
+                              alt={tour.name}
+                              style={{ width: '56px', height: '56px', borderRadius: '8px', objectFit: 'cover', border: '1px solid #CBD5E1' }}
+                            />
+                          ) : (
+                            <div style={{ width: '56px', height: '56px', borderRadius: '8px', backgroundColor: '#E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
+                              No Img
+                            </div>
+                          )}
+                          <div>
+                            <div style={{ fontSize: '11px', fontWeight: 700, color: '#2563EB' }}>{tour.id}</div>
+                            <div style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A' }}>{tour.name}</div>
+                            {tour.description && (
+                              <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>{tour.description}</div>
+                            )}
+                            <div style={{ fontSize: '12px', color: '#64748B', marginTop: '4px', display: 'flex', gap: '14px' }}>
+                              <span>📍 {t.poiCountLabel}: <strong style={{ color: '#0F172A' }}>{tour.poiCount || 0} điểm</strong></span>
+                              <span>⏱️ Thời lượng: <strong style={{ color: '#0F172A' }}>{tour.estimatedDurationMinutes ? `${tour.estimatedDurationMinutes} phút` : '—'}</strong></span>
+                              <span>📏 Quãng đường: <strong style={{ color: '#0F172A' }}>{tour.distanceKm ? `${tour.distanceKm} km` : '—'}</strong></span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditTourModal(tour)}
+                            style={{ padding: '6px 12px', backgroundColor: '#ffc107', color: '#000000', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                          >
+                            ✏️ Sửa Tour & POIs
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTour(tour.id, tour.name)}
+                            disabled={deletingTourId === tour.id}
+                            style={{ padding: '6px 12px', backgroundColor: deletingTourId === tour.id ? '#FECACA' : '#DC3545', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: deletingTourId === tour.id ? 'not-allowed' : 'pointer' }}
+                          >
+                            {deletingTourId === tour.id ? 'Đang xóa...' : '🗑️ Xóa Tour'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {loadingEditTour && (
+                <div
+                  style={{
+                    position: 'fixed',
+                    inset: 0,
+                    backgroundColor: 'rgba(15, 23, 42, 0.6)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    zIndex: 9999,
+                    color: '#FFFFFF',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                  }}
+                >
+                  Đang tải thông tin Tour...
+                </div>
+              )}
+              {editingTour && (
+                <EditTourModal
+                  key={editingTour.id}
+                  tour={editingTour}
+                  isOpen
+                  poiList={poiList}
+                  initialSelectedPoiIds={selectedPoiIdsForEdit}
+                  loadingPois={poiListLoading}
+                  onClose={() => setEditingTour(null)}
+                  onSave={handleSaveFullTour}
+                />
+              )}
             </div>
           )}
 
+          {/* TAB 3: SPATIAL HEATMAP & ANALYTICS */}
           {activeTab === 'analytics' && (
             <div>
               <h1 style={{ fontSize: '22px', fontWeight: 800, color: '#0F172A', marginBottom: '24px', marginTop: 0 }}>{t.analyticsHeader}</h1>
@@ -818,66 +935,48 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '16px', marginBottom: '24px' }}>
                 <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
                   <div style={{ fontSize: '12px', color: '#64748B', fontWeight: 600, marginBottom: '8px' }}>{t.activeDevices}</div>
-                  <div style={{ fontSize: '26px', fontWeight: 800, color: '#2563EB' }}>{activeUsersCount}</div>
+                  <div style={{ fontSize: '26px', fontWeight: 800, color: onlineSessionsError ? '#94A3B8' : '#2563EB' }}>
+                    {onlineSessionsLoading ? '...' : onlineSessions === null ? '—' : onlineSessions.toLocaleString()}
+                  </div>
+                  {onlineSessionsError && (
+                    <div style={{ fontSize: '11px', color: '#DC2626', marginTop: '6px' }}>{onlineSessionsError}</div>
+                  )}
                 </div>
+
                 <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
                   <div style={{ fontSize: '12px', color: '#64748B', fontWeight: 600, marginBottom: '8px' }}>{t.totalStreams}</div>
-                  <div style={{ fontSize: '26px', fontWeight: 800, color: '#2563EB' }}>{totalStreams.toLocaleString()}</div>
+                  <div style={{ fontSize: '26px', fontWeight: 800, color: '#2563EB' }}>{stats.totalStreams.toLocaleString()}</div>
                 </div>
+
                 <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
                   <div style={{ fontSize: '12px', color: '#64748B', fontWeight: 600, marginBottom: '8px' }}>{t.avgDuration}</div>
-                  <div style={{ fontSize: '26px', fontWeight: 800, color: '#10B981' }}>4.5 <span style={{ fontSize: '12px', color: '#64748B' }}>{t.minutesUnit}</span></div>
+                  <div style={{ fontSize: '26px', fontWeight: 800, color: '#10B981' }}>
+                    {stats.avgDurationMinutes} <span style={{ fontSize: '12px', color: '#64748B' }}>{t.minutesUnit}</span>
+                  </div>
                 </div>
+
                 <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
                   <div style={{ fontSize: '12px', color: '#64748B', fontWeight: 600, marginBottom: '8px' }}>{t.topPoi}</div>
-                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', marginTop: '6px' }}>{MULTI_LANG_NAMES['P-01']?.[currentLang] || 'Cổng Tam Quan'}</div>
+                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', marginTop: '6px' }}>{stats.topPoiName}</div>
                 </div>
               </div>
 
               <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', padding: '20px' }}>
-                <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#0F172A', margin: '0 0 4px 0' }}>{t.heatmapTitle} ({t.poiCountLabel}: {poiList.length})</h3>
+                <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#0F172A', margin: '0 0 4px 0' }}>
+                  {t.heatmapTitle} ({t.poiCountLabel}: {poiList.length})
+                </h3>
                 <p style={{ fontSize: '12px', color: '#64748B', margin: '0 0 16px 0' }}>{t.heatmapDesc}</p>
-                
-                <div style={{ width: '100%', height: '400px', backgroundColor: '#F8FAFC', borderRadius: '12px', position: 'relative', overflow: 'hidden', border: '1px solid #E2E8F0' }}>
-                  <canvas ref={canvasRef} width={850} height={400} style={{ width: '100%', height: '100%', display: 'block' }} />
-                  
-                  {poiList.map((poi, index) => {
-                    const stepX = 850 / (poiList.length + 1);
-                    const x = stepX * (index + 1);
-                    const y = 130 + Math.sin(index * 1.2) * 50;
-                    const name = MULTI_LANG_NAMES[poi.id]?.[currentLang] || MULTI_LANG_NAMES['P-01']['vi'];
 
-                    return (
-                      <div
-                        key={poi.id}
-                        style={{
-                          position: 'absolute',
-                          left: `${(x / 850) * 100}%`,
-                          top: `${((y + 45) / 400) * 100}%`,
-                          transform: 'translate(-50%, 0px)',
-                          backgroundColor: 'rgba(255, 255, 255, 0.95)',
-                          border: '1px solid #CBD5E1',
-                          borderRadius: '6px',
-                          padding: '4px 8px',
-                          boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          pointerEvents: 'none',
-                          whiteSpace: 'nowrap'
-                        }}
-                      >
-                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#EF4444', display: 'inline-block' }}></span>
-                        <span style={{ fontSize: '11px', fontWeight: 700, color: '#0F172A' }}>{poi.id}: {name}</span>
-                      </div>
-                    );
-                  })}
+                <div style={{ width: '100%', height: '420px', backgroundColor: '#F8FAFC', borderRadius: '12px', overflow: 'hidden', border: '1px solid #E2E8F0' }}>
+                  <SpatialHeatmapMap pois={poiList} heatmapPoints={heatmapPoints} />
                 </div>
               </div>
             </div>
           )}
         </div>
       </div>
+
+      <EditPoiModal poi={selectedPoi} isOpen={selectedPoi !== null} onClose={() => setSelectedPoi(null)} onSave={handleSavePoi} />
 
       {/* Modal QR Code */}
       {selectedPoiForQR && (
@@ -889,12 +988,14 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
             <div style={{ padding: '12px', backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', marginBottom: '16px' }}>
               <img
                 style={{ width: '180px', height: '180px', display: 'block' }}
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=poi://${selectedPoiForQR.id}`}
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=poi://${selectedPoiForQR.code || selectedPoiForQR.id}`}
                 alt="QR Code"
               />
             </div>
 
-            <div style={{ fontSize: '12px', color: '#334155', marginBottom: '4px' }}>{t.poiCodeLabel}: <span style={{ fontWeight: 700, color: '#2563EB' }}>{selectedPoiForQR.id}</span></div>
+            <div style={{ fontSize: '12px', color: '#334155', marginBottom: '4px' }}>
+              {t.poiCodeLabel}: <span style={{ fontWeight: 700, color: '#2563EB' }}>{selectedPoiForQR.code || selectedPoiForQR.id}</span>
+            </div>
             <div style={{ fontSize: '11px', color: '#94A3B8', textAlign: 'center', marginBottom: '20px' }}>{t.qrSub}</div>
 
             <button
