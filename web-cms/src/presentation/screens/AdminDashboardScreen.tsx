@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { analyticsApi, MOCK_SESSION_ERROR } from '../../data/api/analyticsApi';
 import type { HeatmapPoint, DashboardStats } from '../../data/api/analyticsApi';
@@ -8,6 +8,7 @@ import { tourApi } from '../../data/api/tourApi';
 import type { TourItem } from '../../data/api/tourApi';
 import { EditPoiModal } from '../components/editPOIModal';
 import { EditTourModal } from '../components/editTourModal';
+import { SpatialHeatmapMap } from '../components/SpatialHeatmapMap';
 import type { FullTourUpdatePayload } from '../components/editTourModal';
 
 const ONLINE_SESSIONS_REFRESH_MS = 30_000;
@@ -49,6 +50,22 @@ interface PoiItem {
     ttsScript?: string;
     duration?: number;
   };
+}
+
+function calculateDistanceInMeters(
+  first: { lat: number; lng: number },
+  second: { lat: number; lng: number }
+): number {
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+  const latitudeDifference = toRadians(second.lat - first.lat);
+  const longitudeDifference = toRadians(second.lng - first.lng);
+  const haversine =
+    Math.sin(latitudeDifference / 2) ** 2 +
+    Math.cos(toRadians(first.lat)) *
+      Math.cos(toRadians(second.lat)) *
+      Math.sin(longitudeDifference / 2) ** 2;
+
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
 }
 
 type EditablePoi = PoiItem & Pick<UpdatePoiPayload, 'description' | 'latitude' | 'longitude' | 'audio_url' | 'image_url'>;
@@ -117,6 +134,10 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
 
   const t = ADMIN_TRANSLATIONS[currentLang] || ADMIN_TRANSLATIONS['vi'];
   const selectedLangObj = LANGUAGES.find((l) => l.code === currentLang) || LANGUAGES[0];
+
+  // useEffect(() => {
+  //   console.log('hello');
+  // }, []);
 
   // 1. POI State
   const [poiList, setPoiList] = useState<PoiItem[]>([]);
@@ -222,7 +243,6 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
 
   useEffect(() => {
     let isMounted = true;
-
     const loadData = async () => {
       try {
         await fetchPois(currentLang);
@@ -239,6 +259,32 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
       isMounted = false;
     };
   }, [currentLang, fetchPois]);
+
+  useEffect(() => {
+    if (poiList.length < 2) return;
+
+    const [firstPoi, secondPoi] = poiList;
+    const coordinates = [firstPoi.location, secondPoi.location];
+    if (
+      coordinates.some(
+        ({ lat, lng }) => !Number.isFinite(lat) || !Number.isFinite(lng)
+      )
+    ) {
+      console.warn('[POI distance] Cannot calculate distance: invalid coordinates.', {
+        firstPoi: firstPoi.name,
+        secondPoi: secondPoi.name,
+      });
+      return;
+    }
+
+    const distanceMeters = calculateDistanceInMeters(
+      firstPoi.location,
+      secondPoi.location
+    );
+    console.log(
+      `[POI distance] ${firstPoi.name} -> ${secondPoi.name}: ${distanceMeters.toFixed(2)} m`
+    );
+  }, [poiList]);
 
   // Tải danh sách Tour từ CSDL Neon
   useEffect(() => {
@@ -313,109 +359,6 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
     priority: '10',
     script: 'Tượng Quan Thế Âm tại Chùa Linh Ứng Bãi Bụt cao 67m...',
   });
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  // Tính tọa độ Pixel cho Heatmap
-  const getPoiPixelCoords = useCallback(
-    (poi: PoiItem) => {
-      if (!poiList || poiList.length === 0) return { x: 425, y: 200 };
-
-      const lats = poiList.map((p) => p.location.lat);
-      const lngs = poiList.map((p) => p.location.lng);
-
-      const minLat = Math.min(...lats);
-      const maxLat = Math.max(...lats);
-      const minLng = Math.min(...lngs);
-      const maxLng = Math.max(...lngs);
-
-      const latDiff = maxLat - minLat || 0.001;
-      const lngDiff = maxLng - minLng || 0.001;
-      const padding = 70;
-
-      const canvasWidth = 850;
-      const canvasHeight = 400;
-
-      const x = padding + ((poi.location.lng - minLng) / lngDiff) * (canvasWidth - padding * 2);
-      const y = padding + ((maxLat - poi.location.lat) / latDiff) * (canvasHeight - padding * 2);
-
-      return { x, y };
-    },
-    [poiList]
-  );
-
-  // Render Canvas Heatmap Thực tế theo Tọa độ & Lượt nghe
-  useEffect(() => {
-    if (activeTab === 'analytics') {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-      bgGrad.addColorStop(0, '#f8fafc');
-      bgGrad.addColorStop(1, '#f1f5f9');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 1;
-      for (let x = 0; x < canvas.width; x += 50) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, canvas.height);
-        ctx.stroke();
-      }
-      for (let y = 0; y < canvas.height; y += 50) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(canvas.width, y);
-        ctx.stroke();
-      }
-
-      if (poiList.length === 0) return;
-
-      const maxWeight = Math.max(...heatmapPoints.map((hp) => hp.weight), 1);
-
-      poiList.forEach((poi) => {
-        const { x, y } = getPoiPixelCoords(poi);
-
-        const matchPoint = heatmapPoints.find(
-          (hp) =>
-            (hp.id && hp.id === poi.id) ||
-            (hp.lat && Math.abs(hp.lat - poi.location.lat) < 0.001 && Math.abs(hp.lng - poi.location.lng) < 0.001)
-        );
-
-        const weight = matchPoint ? matchPoint.weight : 1;
-        const intensity = Math.min(1, weight / maxWeight);
-
-        const baseRadius = 40 + intensity * 65;
-        const alpha = 0.35 + intensity * 0.45;
-
-        const gradient = ctx.createRadialGradient(x, y, 0, x, y, baseRadius);
-        gradient.addColorStop(0, `rgba(239, 68, 68, ${alpha})`);
-        gradient.addColorStop(0.4, `rgba(245, 158, 11, ${alpha * 0.7})`);
-        gradient.addColorStop(0.7, 'rgba(59, 130, 246, 0.25)');
-        gradient.addColorStop(1, 'rgba(59, 130, 246, 0)');
-
-        ctx.fillStyle = gradient;
-        ctx.beginPath();
-        ctx.arc(x, y, baseRadius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(x, y, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#EF4444';
-        ctx.beginPath();
-        ctx.arc(x, y, 3, 0, Math.PI * 2);
-        ctx.fill();
-      });
-    }
-  }, [activeTab, poiList, heatmapPoints, getPoiPixelCoords]);
 
   // Thêm POI mới
   const handleAddPoi = async () => {
@@ -1066,39 +1009,8 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
                 </h3>
                 <p style={{ fontSize: '12px', color: '#64748B', margin: '0 0 16px 0' }}>{t.heatmapDesc}</p>
 
-                <div style={{ width: '100%', height: '400px', backgroundColor: '#F8FAFC', borderRadius: '12px', position: 'relative', overflow: 'hidden', border: '1px solid #E2E8F0' }}>
-                  <canvas ref={canvasRef} width={850} height={400} style={{ width: '100%', height: '100%', display: 'block' }} />
-
-                  {poiList.map((poi) => {
-                    const { x, y } = getPoiPixelCoords(poi);
-
-                    return (
-                      <div
-                        key={poi.id}
-                        style={{
-                          position: 'absolute',
-                          left: `${(x / 850) * 100}%`,
-                          top: `${((y + 45) / 400) * 100}%`,
-                          transform: 'translate(-50%, 0px)',
-                          backgroundColor: 'rgba(255, 255, 255, 0.95)',
-                          border: '1px solid #CBD5E1',
-                          borderRadius: '6px',
-                          padding: '4px 8px',
-                          boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          pointerEvents: 'none',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#EF4444', display: 'inline-block' }}></span>
-                        <span style={{ fontSize: '11px', fontWeight: 700, color: '#0F172A' }}>
-                          {poi.code || poi.id}: {poi.name}
-                        </span>
-                      </div>
-                    );
-                  })}
+                <div style={{ width: '100%', height: '420px', backgroundColor: '#F8FAFC', borderRadius: '12px', overflow: 'hidden', border: '1px solid #E2E8F0' }}>
+                  <SpatialHeatmapMap pois={poiList} heatmapPoints={heatmapPoints} />
                 </div>
               </div>
             </div>
