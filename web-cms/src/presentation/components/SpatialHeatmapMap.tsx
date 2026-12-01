@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import type { HeatmapPoint } from '../../data/api/analyticsApi';
@@ -16,6 +16,21 @@ interface SpatialHeatmapMapProps {
 }
 
 const DEFAULT_CENTER: L.LatLngTuple = [16.099123, 108.277456];
+const MEASUREMENT_HINT =
+  'Nhấp hai vị trí bất kỳ trên bản đồ hoặc marker POI để đo; kết quả sẽ hiện trong Console.';
+
+function calculateDistanceInMeters(first: L.LatLngTuple, second: L.LatLngTuple): number {
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+  const latitudeDifference = toRadians(second[0] - first[0]);
+  const longitudeDifference = toRadians(second[1] - first[1]);
+  const haversine =
+    Math.sin(latitudeDifference / 2) ** 2 +
+    Math.cos(toRadians(first[0])) *
+      Math.cos(toRadians(second[0])) *
+      Math.sin(longitudeDifference / 2) ** 2;
+
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+}
 
 function getCoordinates(location?: { lat: number; lng: number } | null): L.LatLngTuple | null {
   if (!location) return null;
@@ -57,6 +72,10 @@ export function SpatialHeatmapMap({ pois, heatmapPoints }: SpatialHeatmapMapProp
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layersRef = useRef<L.LayerGroup | null>(null);
+  const selectionLayerRef = useRef<L.LayerGroup | null>(null);
+  const selectedPointsRef = useRef<L.LatLngTuple[]>([]);
+  const measurementHandlerRef = useRef<(point: L.LatLngTuple) => void>(() => {});
+  const [measurementStatus, setMeasurementStatus] = useState(MEASUREMENT_HINT);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -69,6 +88,10 @@ export function SpatialHeatmapMap({ pois, heatmapPoints }: SpatialHeatmapMapProp
 
     mapRef.current = map;
     layersRef.current = L.layerGroup().addTo(map);
+    selectionLayerRef.current = L.layerGroup().addTo(map);
+    map.on('click', (event: L.LeafletMouseEvent) => {
+      measurementHandlerRef.current([event.latlng.lat, event.latlng.lng]);
+    });
     const resizeFrame = window.requestAnimationFrame(() => map.invalidateSize());
 
     return () => {
@@ -76,6 +99,62 @@ export function SpatialHeatmapMap({ pois, heatmapPoints }: SpatialHeatmapMapProp
       map.remove();
       mapRef.current = null;
       layersRef.current = null;
+      selectionLayerRef.current = null;
+      selectedPointsRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    measurementHandlerRef.current = (point) => {
+      const selectionLayer = selectionLayerRef.current;
+      if (!selectionLayer) return;
+
+      const addMeasurementMarker = (
+        coordinates: L.LatLngTuple,
+        label: string,
+        color: string
+      ) => {
+        const marker = L.circleMarker(coordinates, {
+          radius: 8,
+          color: '#FFFFFF',
+          weight: 2,
+          fillColor: color,
+          fillOpacity: 1,
+        });
+        marker.bindTooltip(`Điểm ${label}`, { permanent: true, direction: 'top' });
+        marker.addTo(selectionLayer);
+      };
+
+      if (selectedPointsRef.current.length !== 1) {
+        selectionLayer.clearLayers();
+        selectedPointsRef.current = [point];
+        addMeasurementMarker(point, 'A', '#16A34A');
+        setMeasurementStatus(
+          `Đã chọn điểm A (${point[0].toFixed(6)}, ${point[1].toFixed(6)}). Nhấp vị trí B.`
+        );
+        console.log('[Distance measurement] Đã chọn điểm A:', {
+          latitude: point[0],
+          longitude: point[1],
+        });
+        return;
+      }
+
+      const [firstPoint] = selectedPointsRef.current;
+      const distanceMeters = calculateDistanceInMeters(firstPoint, point);
+      selectedPointsRef.current = [firstPoint, point];
+      addMeasurementMarker(point, 'B', '#2563EB');
+      L.polyline([firstPoint, point], {
+        color: '#2563EB',
+        weight: 3,
+        dashArray: '6 6',
+      }).addTo(selectionLayer);
+
+      console.log(
+        `[Distance measurement] A (${firstPoint[0].toFixed(6)}, ${firstPoint[1].toFixed(6)}) -> B (${point[0].toFixed(6)}, ${point[1].toFixed(6)}): ${distanceMeters.toFixed(2)} m (${(distanceMeters / 1000).toFixed(3)} km)`
+      );
+      setMeasurementStatus(
+        `Khoảng cách A–B: ${distanceMeters.toFixed(2)} m. Nhấp vị trí khác để bắt đầu phép đo mới.`
+      );
     };
   }, []);
 
@@ -139,16 +218,20 @@ export function SpatialHeatmapMap({ pois, heatmapPoints }: SpatialHeatmapMapProp
       bounds.push(coordinates);
 
       const marker = L.circleMarker(coordinates, {
-        radius: 6,
+        radius: 8,
         color: '#FFFFFF',
         weight: 2,
         fillColor: '#DC2626',
         fillOpacity: 1,
+        bubblingMouseEvents: false,
       });
       const tooltip = document.createElement('span');
       tooltip.textContent = poi.name;
       marker.bindTooltip(tooltip);
       marker.bindPopup(createPoiPopup(poi));
+      marker.on('click', (event: L.LeafletMouseEvent) => {
+        measurementHandlerRef.current([event.latlng.lat, event.latlng.lng]);
+      });
       marker.addTo(layers);
     });
 
@@ -163,11 +246,32 @@ export function SpatialHeatmapMap({ pois, heatmapPoints }: SpatialHeatmapMapProp
   }, [pois, heatmapPoints]);
 
   return (
-    <div
-      ref={containerRef}
-      role="application"
-      aria-label="Bản đồ nhiệt các địa điểm POI"
-      style={{ width: '100%', height: '420px', borderRadius: '12px', zIndex: 0 }}
-    />
+    <div style={{ position: 'relative', width: '100%', height: '420px' }}>
+      <div
+        ref={containerRef}
+        role="application"
+        aria-label="Bản đồ nhiệt các địa điểm POI"
+        style={{ width: '100%', height: '100%', borderRadius: '12px', zIndex: 0 }}
+      />
+      <div
+        aria-live="polite"
+        style={{
+          position: 'absolute',
+          top: '12px',
+          left: '12px',
+          zIndex: 1000,
+          maxWidth: 'calc(100% - 48px)',
+          padding: '8px 10px',
+          borderRadius: '6px',
+          backgroundColor: 'rgba(255, 255, 255, 0.95)',
+          boxShadow: '0 1px 5px rgba(0, 0, 0, 0.25)',
+          color: '#0F172A',
+          fontSize: '12px',
+          pointerEvents: 'none',
+        }}
+      >
+        {measurementStatus}
+      </div>
+    </div>
   );
 }

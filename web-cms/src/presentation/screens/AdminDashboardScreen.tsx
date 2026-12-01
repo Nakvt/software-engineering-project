@@ -52,22 +52,6 @@ interface PoiItem {
   };
 }
 
-function calculateDistanceInMeters(
-  first: { lat: number; lng: number },
-  second: { lat: number; lng: number }
-): number {
-  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
-  const latitudeDifference = toRadians(second.lat - first.lat);
-  const longitudeDifference = toRadians(second.lng - first.lng);
-  const haversine =
-    Math.sin(latitudeDifference / 2) ** 2 +
-    Math.cos(toRadians(first.lat)) *
-      Math.cos(toRadians(second.lat)) *
-      Math.sin(longitudeDifference / 2) ** 2;
-
-  return 6_371_000 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
-}
-
 type EditablePoi = PoiItem & Pick<UpdatePoiPayload, 'description' | 'latitude' | 'longitude' | 'audio_url' | 'image_url'>;
 
 const LANGUAGES: LanguageOption[] = [
@@ -259,32 +243,6 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ onLo
       isMounted = false;
     };
   }, [currentLang, fetchPois]);
-
-  useEffect(() => {
-    if (poiList.length < 2) return;
-
-    const [firstPoi, secondPoi] = poiList;
-    const coordinates = [firstPoi.location, secondPoi.location];
-    if (
-      coordinates.some(
-        ({ lat, lng }) => !Number.isFinite(lat) || !Number.isFinite(lng)
-      )
-    ) {
-      console.warn('[POI distance] Cannot calculate distance: invalid coordinates.', {
-        firstPoi: firstPoi.name,
-        secondPoi: secondPoi.name,
-      });
-      return;
-    }
-
-    const distanceMeters = calculateDistanceInMeters(
-      firstPoi.location,
-      secondPoi.location
-    );
-    console.log(
-      `[POI distance] ${firstPoi.name} -> ${secondPoi.name}: ${distanceMeters.toFixed(2)} m`
-    );
-  }, [poiList]);
 
   // Tải danh sách Tour từ CSDL Neon
   useEffect(() => {
